@@ -303,7 +303,7 @@ status_t LSM6DSOCore::enableEmbeddedFunctions(bool enable)
   if( enable )
     tempVal |= 0x80;  
   else
-    tempVal |= 0x7F; 
+    tempVal &= ~0x80; 
 
 	status_t returnError = writeRegister( FUNC_CFG_ACCESS, tempVal );
 	return returnError;
