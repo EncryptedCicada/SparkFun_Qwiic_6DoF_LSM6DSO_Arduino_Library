@@ -31,6 +31,8 @@ Distributed as-is; no warranty is given.
 #include <Wire.h>
 #include <SPI.h>
 #include <Arduino.h>
+// Uncomment the line below to enable Sensor Hub and external I2C device support
+#define ENABLE_SENSOR_HUB_FEATURE
 
 #define I2C_MODE 0
 #define SPI_MODE 1
@@ -131,6 +133,10 @@ public:
 
   float temperatureC; 
   float temperatureF; 
+
+#ifdef ENABLE_SENSOR_HUB_FEATURE
+  uint8_t extData[6]; 
+#endif
 };
 
 
@@ -224,6 +230,14 @@ class LSM6DSO : public LSM6DSOCore
     
     float calcGyro( int16_t );
     float calcAccel( int16_t );
+    float calcTemp(int16_t input, bool isFarenheit = true );
+
+#ifdef ENABLE_SENSOR_HUB_FEATURE
+    bool writeSensorHubRegister(uint8_t slaveAddr, uint8_t reg, uint8_t data);
+    bool readSensorHubRegister(uint8_t slaveAddr, uint8_t reg, uint8_t* data, uint8_t len);
+    bool configureSensorHubContinuousRead(uint8_t slaveAddr, uint8_t reg, uint8_t len, uint8_t batchRate = 0x40);
+    bool readSensorHubLive(uint8_t* buffer, uint8_t len);
+#endif
 
     bool enablePedometer(bool enable = true);
     uint8_t getPedometer();
@@ -342,6 +356,50 @@ enum LSM6DSO_REGISTERS {
 
 };
 
+enum SENSOR_HUB_REGISTERS {
+  SENSOR_HUB_1           = 0x02,
+  SENSOR_HUB_2           = 0x03,
+  SENSOR_HUB_3           = 0x04,
+  SENSOR_HUB_4           = 0x05,
+  SENSOR_HUB_5           = 0x06,
+  SENSOR_HUB_6           = 0x07,
+  SENSOR_HUB_7           = 0x08,
+  SENSOR_HUB_8           = 0x09,
+  SENSOR_HUB_9           = 0x0A,
+  SENSOR_HUB_10          = 0x0B,
+  SENSOR_HUB_11          = 0x0C,
+  SENSOR_HUB_12          = 0x0D,
+  SENSOR_HUB_13          = 0x0E,
+  SENSOR_HUB_14          = 0x0F,
+  SENSOR_HUB_15          = 0x10,
+  SENSOR_HUB_16          = 0x11,
+  SENSOR_HUB_17          = 0x12,
+  SENSOR_HUB_18          = 0x13,
+
+
+  MASTER_CONFIG          = 0x14,
+
+
+  SLV0_ADD               = 0x15,
+  SLV0_SUBADD            = 0x16,
+  SLV0_CONFIG            = 0x17,
+  
+  SLV1_ADD               = 0x18,
+  SLV1_SUBADD            = 0x19,
+  SLV1_CONFIG            = 0x1A,
+  
+  SLV2_ADD               = 0x1B,
+  SLV2_SUBADD            = 0x1C,
+  SLV2_CONFIG            = 0x1D,
+  
+  SLV3_ADD               = 0x1E,
+  SLV3_SUBADD            = 0x1F,
+  SLV3_CONFIG            = 0x20,
+
+  DATAWRITE_SLV0         = 0x21,
+  STATUS_MASTER          = 0x22,
+};
+
 #define GYRO_RAM_SIZE 4096
 
 enum EMBEDDED_REGISTERS {
@@ -393,25 +451,6 @@ enum EMBEDDED_REGISTERS {
   EMB_FUNC_INIT_B        = 0x67
 
 };
-
-// Fifo Tags - not a complete list. 
-typedef enum {
-
-  GYROSCOPE_DATA = 0x01,
-  ACCELEROMETER_DATA,
-  TEMPERATURE_DATA,
-  TIMESTAMP_DATA,
-  CFG_CHANGE_DATA,
-  ACCELERTOMETER_DATA_T_2,
-  ACCELERTOMETER_DATA_T_1,
-  ACCELERTOMETER_DATA_2xC,
-  ACCELERTOMETER_DATA_3xC,
-  GYRO_DATA_T_2,
-  GYRO_DATA_T_1,
-  GYRO_DATA_2xC,
-  GYRO_DATA_3xC,
-
-} LSM6DSO_FIFO_TAGS_t; 
 
 /*******************************************************************************
 * Register      : FIFO_CTRL2

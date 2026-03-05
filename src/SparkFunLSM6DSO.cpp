@@ -292,6 +292,148 @@ status_t LSM6DSOCore::writeMultipleRegisters(uint8_t inputPointer[], uint8_t add
   }
 }
 
+//****************************************************************************//
+//
+//  Generic Sensor Hub (I2C Master) Pipeline
+//
+//****************************************************************************//
+#ifdef ENABLE_SENSOR_HUB_FEATURE
+// Writes a single byte to an external I2C slave via the LSM6DSO
+bool LSM6DSO::writeSensorHubRegister(uint8_t slaveAddr, uint8_t reg, uint8_t data) {
+    uint8_t tempVal;
+    
+    readRegister(&tempVal, FUNC_CFG_ACCESS);
+    writeRegister(FUNC_CFG_ACCESS, tempVal | 0x40);
+
+    writeRegister(SLV0_ADD, (slaveAddr << 1) & 0xFE);
+    writeRegister(SLV0_SUBADD, reg);
+    writeRegister(DATAWRITE_SLV0, data);
+    writeRegister(SLV0_CONFIG, 0x00); // 0 length means write mode
+
+    writeRegister(FUNC_CFG_ACCESS, tempVal & ~0x40);
+
+    setAccelDataRate(0); // Pause accel
+    readRegister(&tempVal, MASTER_CONFIG);
+    writeRegister(MASTER_CONFIG, tempVal | 0x01); // Enable Master
+    setAccelDataRate(104); // Generate clock pulses
+
+    // Wait for completion
+    bool complete = false;
+    for (int i = 0; i < 100; i++) {
+        delay(20);
+        readRegister(&tempVal, STATUS_MASTER_MAINPAGE);
+        if (tempVal & 0x01) { 
+            complete = true;
+            break;
+        }
+    }
+
+    readRegister(&tempVal, MASTER_CONFIG);
+    writeRegister(MASTER_CONFIG, tempVal & ~0x01); // Disable Master
+    setAccelDataRate(0);
+
+    return complete;
+}
+
+// Reads up to 7 bytes from an external I2C slave via the LSM6DSO
+bool LSM6DSO::readSensorHubRegister(uint8_t slaveAddr, uint8_t reg, uint8_t* data, uint8_t len) {
+    if (len > 7) len = 7;
+
+    uint8_t tempVal;
+    
+    readRegister(&tempVal, FUNC_CFG_ACCESS);
+    writeRegister(FUNC_CFG_ACCESS, tempVal | 0x40);
+
+    // Configure Slave 0 to Read (Shift 7-bit address left, R/W bit = 1)
+    writeRegister(SLV0_ADD, (slaveAddr << 1) | 0x01); 
+    writeRegister(SLV0_SUBADD, reg);
+    writeRegister(SLV0_CONFIG, len & 0x07); 
+
+    // Disable Sensor Hub access
+    writeRegister(FUNC_CFG_ACCESS, tempVal & ~0x40);
+
+    // Trigger the transaction
+    setAccelDataRate(0);
+    readRegister(&tempVal, MASTER_CONFIG);
+    writeRegister(MASTER_CONFIG, tempVal | 0x01);
+    setAccelDataRate(104); 
+
+    // Wait for completion
+    bool complete = false;
+    for (int i = 0; i < 100; i++) {
+        delay(20);
+        readRegister(&tempVal, STATUS_MASTER_MAINPAGE);
+        if (tempVal & 0x01) { 
+            complete = true;
+            break;
+        }
+    }
+
+    // Clean up
+    readRegister(&tempVal, MASTER_CONFIG);
+    writeRegister(MASTER_CONFIG, tempVal & ~0x01);
+    setAccelDataRate(0);
+
+    // Extract data from Sensor Hub registers
+    if (complete) {
+        readRegister(&tempVal, FUNC_CFG_ACCESS);
+        writeRegister(FUNC_CFG_ACCESS, tempVal | 0x40); 
+        
+        for(uint8_t i = 0; i < len; i++) {
+            readRegister(&data[i], SENSOR_HUB_1 + i);
+        }
+        
+        writeRegister(FUNC_CFG_ACCESS, tempVal & ~0x40); 
+    }
+
+    return complete;
+}
+
+// Configures the Sensor Hub to automatically read a slave device into the FIFO
+bool LSM6DSO::configureSensorHubContinuousRead(uint8_t slaveAddr, uint8_t reg, uint8_t len, uint8_t batchRate) {
+    if (len > 7) len = 7;
+
+    uint8_t tempVal;
+    readRegister(&tempVal, FUNC_CFG_ACCESS);
+    writeRegister(FUNC_CFG_ACCESS, tempVal | 0x40); // Enable SH access
+
+    // Configure Slave 0 Read pipeline
+    writeRegister(SLV0_ADD, (slaveAddr << 1) | 0x01);   
+    writeRegister(SLV0_SUBADD, reg); 
+    writeRegister(SLV0_CONFIG, len & 0x07); 
+    
+    writeRegister(FUNC_CFG_ACCESS, tempVal & ~0x40); // Disable SH access
+
+    // Set the FIFO batching rate for Slave 0 (Default to 13Hz: 0x40)
+    readRegister(&tempVal, COUNTER_BDR_REG1);
+    tempVal &= 0x3F; 
+    tempVal |= batchRate; 
+    writeRegister(COUNTER_BDR_REG1, tempVal);
+
+    return true;
+}
+
+// Pulls the absolute freshest data directly from the Sensor Hub output registers
+bool LSM6DSO::readSensorHubLive(uint8_t* buffer, uint8_t len) {
+    if (len > 18) len = 18; // The chip only has 18 Sensor Hub registers
+
+    uint8_t tempVal;
+    
+    // Enable access to Sensor Hub embedded registers
+    readRegister(&tempVal, FUNC_CFG_ACCESS);
+    writeRegister(FUNC_CFG_ACCESS, tempVal | 0x40);
+
+    // Read the live data
+    for (int i = 0; i < len; i++) {
+        readRegister(&buffer[i], SENSOR_HUB_1 + i);
+    }
+
+    // Disable embedded register access
+    writeRegister(FUNC_CFG_ACCESS, tempVal & ~0x40);
+    
+    return true;
+}
+#endif /* ENABLE_SENSOR_HUB_FEATURE */
 
 status_t LSM6DSOCore::enableEmbeddedFunctions(bool enable)
 {
@@ -303,7 +445,7 @@ status_t LSM6DSOCore::enableEmbeddedFunctions(bool enable)
   if( enable )
     tempVal |= 0x80;  
   else
-    tempVal &= ~0x80; 
+    tempVal &= ~0x80;
 
 	status_t returnError = writeRegister( FUNC_CFG_ACCESS, tempVal );
 	return returnError;
@@ -1339,26 +1481,28 @@ int16_t LSM6DSO::readRawTemp()
 
 float LSM6DSO::readTempC()
 {
-	int16_t temp = (readRawTemp()); 
-  int8_t msbTemp = (temp & 0xFF00) >> 8;  
-  float tempFloat = static_cast<float>(msbTemp);
-  float lsbTemp =  temp & 0x00FF;
-
-  lsbTemp /= 256;
-  
-  tempFloat += lsbTemp; 
-	tempFloat += 25; //Add 25 degrees to remove offset
-
-	return tempFloat;
+	int16_t temp = readRawTemp();
+  return calcTemp(temp, false);
 
 }
 
 float LSM6DSO::readTempF()
 {
-	float output = readTempC(); 
-	output = (output * 9) / 5 + 32;
+  float temp = readRawTemp();
+	return calcTemp(temp, true);
 
-	return output;
+}
+
+float LSM6DSO::calcTemp( int16_t input, bool isFarenheit )
+{
+  float output = (static_cast<float>(input) / 256.0f);
+  switch (isFarenheit)
+  {
+    case true:
+      return (output * 9.0f / 5.0f) + 32.0f;
+    case false:
+      return 25.0f + output;
+  }
 
 }
 
@@ -1677,64 +1821,106 @@ float LSM6DSO::getGyroBatchDataRate() {
 
 void LSM6DSO::fifoClear() {
 	//Drain the fifo data and dump it
+  uint8_t currentMode = getFifoMode();
 
+  // This physically cuts power to the FIFO macro inside the chip and resets \
+  // read/write pointers to zero.
+  setFifoMode(FIFO_MODE_DISABLED); 
+
+  // Restore the previous FIFO mode to resume collecting fresh data
+  setFifoMode(currentMode);
 }
 
 fifoData LSM6DSO::fifoRead() {
-	//Pull the last data from the fifo
-  uint8_t tempTagByte; 
-  int16_t tempData;  
   fifoData tempFifoData; 
-  
-  status_t returnError = readRegister(&tempTagByte, FIFO_DATA_OUT_TAG);
-  tempTagByte &= 0xF8;
-  tempTagByte = tempTagByte >> 3;
+  uint8_t rawData[7]; // Array to hold 1 Tag byte + 6 Data bytes
+
+  // Burst read exactly 7 bytes starting at the TAG register.
+  // This GUARANTEES the FIFO pointer advances, preventing FIFO jam
+  status_t returnError = readMultipleRegisters(rawData, FIFO_DATA_OUT_TAG, 7);
 
   if( returnError != IMU_SUCCESS ){
-    tempFifoData.fifoTag = IMU_GENERIC_ERROR;  
-    return tempFifoData;  
+    tempFifoData.fifoTag = IMU_GENERIC_ERROR;
+    return tempFifoData;
   }
 
-
+  uint8_t tempTagByte = (rawData[0] >> 3) & 0x1F;
   tempFifoData.fifoTag = tempTagByte;
 
-  if( tempTagByte == ACCELEROMETER_DATA | 
-      tempTagByte == ACCELERTOMETER_DATA_T_1 | 
-      tempTagByte == ACCELERTOMETER_DATA_T_2 | 
-      tempTagByte == ACCELERTOMETER_DATA_2xC | 
-      tempTagByte == ACCELERTOMETER_DATA_3xC) {
+  // Reconstruct the 16-bit payload integers
+  int16_t xData = (int16_t)(rawData[1] | (rawData[2] << 8));
+  int16_t yData = (int16_t)(rawData[3] | (rawData[4] << 8));
+  int16_t zData = (int16_t)(rawData[5] | (rawData[6] << 8));
 
-    readRegisterInt16(&tempData, FIFO_DATA_OUT_X_L);
-    tempFifoData.xAccel = calcAccel(tempData);
-    readRegisterInt16(&tempData, FIFO_DATA_OUT_Y_L);
-    tempFifoData.yAccel = calcAccel(tempData); 
-    readRegisterInt16(&tempData, FIFO_DATA_OUT_Z_L);
-    tempFifoData.zAccel = calcAccel(tempData);
-  }
+  // Route the data based on the tag using a fast switch statement
+  switch (tempTagByte)
+  {
+    
+    case TAG_ACCEL_NC:
+      tempFifoData.xAccel = calcAccel(xData);
+      tempFifoData.yAccel = calcAccel(yData); 
+      tempFifoData.zAccel = calcAccel(zData);
+      break;
 
+    case TAG_GYRO_NC:
+      tempFifoData.xGyro = calcGyro(xData);
+      tempFifoData.yGyro = calcGyro(yData); 
+      tempFifoData.zGyro = calcGyro(zData);
+      break;
 
-  if( tempTagByte == GYROSCOPE_DATA | 
-      tempTagByte == GYRO_DATA_T_1 | 
-      tempTagByte == GYRO_DATA_T_2 | 
-      tempTagByte == GYRO_DATA_2xC | 
-      tempTagByte == GYRO_DATA_3xC) {
+    case TAG_TEMPERATURE:
+      // Temperature is only stored in the X-axis bytes
+      tempFifoData.temperatureC = calcTemp(xData, false);
+      tempFifoData.temperatureF = calcTemp(xData, true);
+      break;
 
-    readRegisterInt16(&tempData, FIFO_DATA_OUT_X_L);
-    tempFifoData.xGyro = calcGyro(tempData);
-    readRegisterInt16(&tempData, FIFO_DATA_OUT_Y_L);
-    tempFifoData.yGyro = calcGyro(tempData); 
-    readRegisterInt16(&tempData, FIFO_DATA_OUT_Z_L);
-    tempFifoData.zGyro = calcGyro(tempData);
-  }
+#ifdef ENABLE_SENSOR_HUB_FEATURE
+    case TAG_SENSOR_HUB_0:
+      for(int i = 0; i < 6; i++) {
+        tempFifoData.extData[i] = rawData[i + 1];
+      }
+      break;
 
+    case TAG_SENSOR_HUB_1:
+      for(int i = 0; i < 6; i++) {
+        tempFifoData.extData[i] = rawData[i + 1];
+      }
+      break;
 
-  if( tempTagByte == TEMPERATURE_DATA ){ 
-    readRegisterInt16(&tempData, FIFO_DATA_OUT_X_L);
-    //tempFifoData.temperature = tempData;
+    case TAG_SENSOR_HUB_2:
+      for(int i = 0; i < 6; i++) {
+        tempFifoData.extData[i] = rawData[i + 1];
+      }
+      break;
+
+    case TAG_SENSOR_HUB_3:
+      for(int i = 0; i < 6; i++) {
+        tempFifoData.extData[i + 18] = rawData[i + 1];
+      }
+      break;
+#endif
+
+    // -- COMPRESSED DATA TAGS --
+    case TAG_ACCEL_NC_T_1:
+    case TAG_ACCEL_NC_T_2:
+    case TAG_ACCEL_2xC:
+    case TAG_ACCEL_3xC:
+    case TAG_GYRO_NC_T_1:
+    case TAG_GYRO_NC_T_2:
+    case TAG_GYRO_2xC:
+    case TAG_GYRO_3xC:
+      // We read the 7 bytes, so the FIFO isn't jammed! 
+      // However, decompressing this requires keeping state history.
+      // For now, we safely ignore it and let the user handle the tag if needed.
+      break;
+
+    default:
+      // Unhandled tags (Step counter, timestamps, etc.)
+      // Safely ignored because the 7-byte burst read already flushed it from the FIFO!
+      break;
   }
 
   return tempFifoData;
-  
 }
 
 uint16_t LSM6DSO::getFifoStatus() {
